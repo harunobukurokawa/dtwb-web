@@ -63,12 +63,16 @@ Property = {
 
 Value = { type: 'string'|'cells'|'bytes', range: Range, raw: string,
           decoded?: string,   // string のみ
-          cells?: ({ kind:'num', raw:string } | { kind:'ref', label:string })[] }
+          cells?: ({ kind:'num', raw:string } | { kind:'ref', label:string } | { kind:'macro', raw:string } | { kind:'expr', raw:string })[],
+          bits?: 8|16|32|64 }   // /bits/ N が前置きされた cells
 
 Opaque = { kind: 'opaque', range: Range, reason: string }   // 前処理行、/delete-node/ 等
 ```
 - `Directive` はトップレベルで `Opaque` と同じ形(`kind: 'directive'`、`range`、`text`)。
-- 値の「解釈可否」: 要素が `string` / `<数値・&ref のみ>` / `[16進バイト]` の `,` 区切りならば解釈可能。`(`、`/bits/`、`'`、`&{`、`<` 内の未知トークンを含む場合はプロパティ全体を `opaque: true`(範囲は保持、警告を出す)。
+- 値の「解釈可否」: 要素が `string` / `[/bits/ N] <数値・&ref・マクロ・式>` / `[16進バイト]` の `,` 区切りならば解釈可能。`'`、`&{`、`<` 内のその他の未知トークンを含む場合はプロパティ全体を `opaque: true`(範囲は保持、警告を出す)。
+- セル内の要素: 数値(`num`)、`&label`(`ref`)、識別子(`macro`、`[A-Za-z_][A-Za-z0-9_]*`)、`( … )`(`expr`: 括弧の入れ子を数えて閉じるまで。識別子の直後に `(` が続く呼び出し `FOO(…)` も 1 つの `expr`)。式は評価しない。
+- `/bits/ N`: `<` の直前の `directive` トークン(`/bits/`)+ 数値 `N`。`Value.range` と `raw` は `/bits/` から始める。
+- `/omit-if-no-ref/`: ノード開始位置の前置き。ラベルの前にも後にも現れうる(`/omit-if-no-ref/ lbl: node {` )。読み取ったうえでノードの `range.start` を修飾子の位置にし、`node.modifiers` に原文を保持する。
 
 ## 5. パース手順(再帰下降、1 パス)
 1. 先頭から文を読む。トップレベル文:
