@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>dtwb-web</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="row">
+    <label class="btn" for="file">開く</label>
+    <input id="file" type="file" accept=".dts,.dtsi,.txt,text/plain" hidden>
+    <button id="download" class="btn" type="button">ダウンロード</button>
+    <button id="warnBtn" class="btn warn" type="button" hidden></button>
+    <span id="fname" class="fname"></span>
+  </div>
+  <div class="row">
+    <input id="search" type="search" placeholder="検索(ノード名・プロパティ名・値)" aria-label="検索" autocomplete="off">
+  </div>
+  <nav class="tabs" role="tablist">
+    <button id="tabTree" role="tab" type="button" aria-selected="true">ツリー</button>
+    <button id="tabDetail" role="tab" type="button" aria-selected="false">詳細</button>
+  </nav>
+</header>
+<div id="msg" class="msg" role="status" hidden></div>
+<main>
+  <section id="paneTree" class="pane" role="tabpanel"></section>
+  <section id="paneDetail" class="pane" role="tabpanel" hidden></section>
+</main>
+<dialog id="dlg"><div id="dlgForm"><h2 id="dlgTitle"></h2><div id="dlgFields"></div><div id="dlgErr" class="msg error" hidden></div>
+  <div class="row end"><button class="btn" id="dlgCancel" type="button">キャンセル</button><button class="btn primary" id="dlgOk" type="button">OK</button></div></div></dialog>
+<dialog id="warnDlg"><h2>警告</h2><ul id="warnList"></ul><div class="row end"><button class="btn" id="warnClose" type="button">閉じる</button></div></dialog>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
