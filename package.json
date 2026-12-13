@@ -2,6 +2,7 @@
   "name": "dtwb-web",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "description": "スマホ向け DTS 編集 Web アプリ(ビルド不要・外部通信なし)",
   "scripts": { "test": "node --test test/*.test.js" }
