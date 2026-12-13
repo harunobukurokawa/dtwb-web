@@ -1,0 +1,37 @@
+/dts-v1/;
+/memreserve/ 0x0 0x1000;
+
+/* ヘッダコメント
+   複数行 */
+/ {
+	model = "Test \"Board\"";   // 末尾コメント
+	compatible = "vendor,board", "vendor,soc";
+	#address-cells = <0x1>;
+	#size-cells = <1>;
+
+	cpu0: cpu@0 {
+		reg = <0>;
+		clock-frequency = <1000000>;   /* 1MHz */
+		empty-prop;
+	};
+
+	soc {
+		uart0: l1: serial@1000 {
+			reg = <0x1000 0x100>, <0x2000 0x10>;
+			interrupts = <5 0x04>;
+			mixed = <1 &cpu0 0x20>, "text", [de ad BE ef];
+			status = "okay";
+		};
+	};
+
+	strings {
+		quote = "a \"x\"";
+		backslash = "c:\\dir\\";
+		semi = "a;b{c}d";
+		nl = "line\n\ttab\0nul";
+	};
+};
+
+&uart0 {
+	status = "disabled";
+};

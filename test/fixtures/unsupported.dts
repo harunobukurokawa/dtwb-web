@@ -1,0 +1,22 @@
+/dts-v1/;
+#include <dt-bindings/gpio/gpio.h>
+#define FOO 1
+/include/ "x.dtsi"
+/ {
+	a = <1>;
+	b = /bits/ 8 <1 2>;
+	c = <(1 + 2)>;
+	d = <&{/soc/uart@1000}>;
+	e = <GPIO_ACTIVE_HIGH>;
+	lbl: f = <1>;
+	/delete-property/ a;
+	/delete-node/ gone;
+	g = 'x';
+	keep = "ok";
+	n {
+		h = <1>;
+	};
+};
+&{/soc} {
+	z;
+};
