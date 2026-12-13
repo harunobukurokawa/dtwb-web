@@ -1,6 +1,36 @@
 // 構文解析: ソースの位置(範囲)を持つ CST を作る。内容の複製・再生成はしない。
 import { tokenize, makeLocator } from './lexer.js';
 
+const IF_RE = /^#\s*(if|ifdef|ifndef)\b/;
+const ELSE_RE = /^#\s*(else|elif|elifdef|elifndef)\b/;
+const ENDIF_RE = /^#\s*endif\b/;
+
+/** #else/#elif から対応する #endif の直前までを、1 つの 'skipped' トークンに畳む(最初の分岐だけを解析する)。 */
+function foldConditionals(tokens, src) {
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.type === 'preproc' && ELSE_RE.test(t.text)) {
+      let depth = 1;
+      let j = i + 1;
+      for (; j < tokens.length; j++) {
+        const x = tokens[j];
+        if (x.type !== 'preproc') continue;
+        if (IF_RE.test(x.text)) depth++;
+        else if (ENDIF_RE.test(x.text) && --depth === 0) break;
+      }
+      if (j < tokens.length) {
+        const end = tokens[j - 1].end;
+        out.push({ type: 'skipped', start: t.start, end, text: src.slice(t.start, end) });
+        i = j - 1; // 次の反復で #endif から再開
+        continue;
+      }
+    }
+    out.push(t);
+  }
+  return out;
+}
+
 class Fatal extends Error {
   constructor(message, offset) {
     super(message);
@@ -8,8 +38,9 @@ class Fatal extends Error {
   }
 }
 
-const NUM_RE = /^(0[xX][0-9a-fA-F]+|[0-9]+)$/;
+const NUM_RE = /^(0[xX][0-9a-fA-F]+|[0-9]+)(?:[uU]|[lL]{1,2}|[uU][lL]{1,2})?$/;
 const BYTE_RE = /^([0-9a-fA-F]{2})+$/;
+const MACRO_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** 文字列トークンの原文(引用符つき)を表示用にデコードする。編集には使わない。 */
 export function decodeString(raw) {
@@ -51,11 +82,11 @@ export function parse(src) {
 
   const lx = tokenize(src);
   if (lx.error) return fatal(new Fatal(lx.error.message, lx.error.offset));
-  const toks = lx.tokens;
+  const toks = foldConditionals(lx.tokens, src);
   let p = 0;
   const peek = (k = 0) => toks[p + k];
   const next = () => toks[p++];
-  const warn = (start, end, message) => warnings.push({ ...locate(start), message, start, end });
+  const warn = (start, end, message, category = 'other') => warnings.push({ ...locate(start), message, category, start, end });
 
   function skipStatement() {
     // 現在位置から、深さ 0 の ';' までを読み飛ばし、その ';' トークンを返す
@@ -71,9 +102,9 @@ export function parse(src) {
     }
   }
 
-  function opaqueStatement(first, reason) {
+  function opaqueStatement(first, reason, category = 'other') {
     const semi = skipStatement();
-    warn(first.start, semi.end, reason);
+    warn(first.start, semi.end, reason, category);
     return { kind: 'opaque', range: { start: first.start, end: semi.end }, reason };
   }
 
@@ -90,15 +121,58 @@ export function parse(src) {
       let end = t.end;
       if (peek() && peek().type === 'string') end = next().end;
       const reason = '/include/ は未対応です(原文のまま保持します)';
-      warn(t.start, end, reason);
+      warn(t.start, end, reason, 'preproc');
       return { kind: 'opaque', range: { start: t.start, end }, reason };
     }
-    return opaqueStatement(t, name + ' は未対応です(原文のまま保持します)');
+    const cat = name === '/delete-node/' || name === '/delete-property/' ? 'delete' : 'other';
+    return opaqueStatement(t, name + ' は未対応です(原文のまま保持します)', cat);
+  }
+
+  /** '<' 読み取り直後から '>' までを読む。start は値の先頭トークン(/bits/ または '<')。 */
+  function parseCells(start, open, bits, reasonOut) {
+    const cells = [];
+    for (;;) {
+      const c = next();
+      if (!c) { reasonOut.reason = "'<' が閉じていません"; return null; }
+      if (c.type === 'rangle') {
+        const v = { type: 'cells', range: { start: start.start, end: c.end }, raw: src.slice(start.start, c.end), cells };
+        if (bits !== null) v.bits = bits;
+        return v;
+      }
+      if (c.type === 'word' && NUM_RE.test(c.text)) cells.push({ kind: 'num', raw: c.text });
+      else if (c.type === 'ref') cells.push({ kind: 'ref', label: c.text.slice(1), raw: c.text });
+      else if (c.type === 'pathref') cells.push({ kind: 'pathref', raw: c.text });
+      else if (c.type === 'preproc' || c.type === 'skipped') { reasonOut.reason = '値の途中に前処理指示があります'; return null; }
+      else if (c.type === 'lparen' || (c.type === 'word' && MACRO_RE.test(c.text))) {
+        const call = c.type === 'word' && peek() && peek().type === 'lparen' && peek().start === c.end; // FOO(...)
+        if (c.type === 'word' && !call) { cells.push({ kind: 'macro', raw: c.text }); continue; }
+        if (call) next();
+        let depth = 1;
+        let last = call ? toks[p - 1] : c;
+        while (depth > 0) {
+          const x = next();
+          if (!x) { reasonOut.reason = "式の '(' が閉じていません"; return null; }
+          if (x.type === 'lparen') depth++;
+          else if (x.type === 'rparen') depth--;
+          last = x;
+        }
+        cells.push({ kind: 'expr', raw: src.slice(c.start, last.end) });
+      } else {
+        reasonOut.reason = c.type === 'char' ? '文字リテラルは未対応です'
+          : "セル内の '" + c.text + "' は未対応です";
+        return null;
+      }
+    }
   }
 
   function parseValue(reasonOut) {
     const t = peek();
     if (!t) { reasonOut.reason = '値が閉じていません'; return null; }
+    if (t.type === 'preproc' || t.type === 'skipped') { reasonOut.reason = '値の途中に前処理指示があります'; return null; }
+    if (t.type === 'pathref') {
+      next();
+      return { type: 'pathref', range: { start: t.start, end: t.end }, raw: t.text };
+    }
     if (t.type === 'string') {
       next();
       return { type: 'string', range: { start: t.start, end: t.end }, raw: t.text, decoded: decodeString(t.text) };
@@ -107,23 +181,18 @@ export function parse(src) {
       next();
       return { type: 'ref', range: { start: t.start, end: t.end }, raw: t.text, label: t.text.slice(1) };
     }
+    if (t.type === 'directive' && t.text === '/bits/') {
+      next();
+      const n = next();
+      if (!n || n.type !== 'word' || !['8', '16', '32', '64'].includes(n.text)) { reasonOut.reason = '/bits/ の後に 8/16/32/64 が必要です'; return null; }
+      const open = peek();
+      if (!open || open.type !== 'langle') { reasonOut.reason = '/bits/ N の後に < > が必要です'; return null; }
+      next();
+      return parseCells(t, open, Number(n.text), reasonOut);
+    }
     if (t.type === 'langle') {
       next();
-      const cells = [];
-      for (;;) {
-        const c = next();
-        if (!c) { reasonOut.reason = "'<' が閉じていません"; return null; }
-        if (c.type === 'rangle') return { type: 'cells', range: { start: t.start, end: c.end }, raw: src.slice(t.start, c.end), cells };
-        if (c.type === 'word' && NUM_RE.test(c.text)) cells.push({ kind: 'num', raw: c.text });
-        else if (c.type === 'ref') cells.push({ kind: 'ref', label: c.text.slice(1), raw: c.text });
-        else {
-          reasonOut.reason = c.type === 'lparen' ? '式 ( ) は未対応です'
-            : c.type === 'pathref' ? '&{/path} は未対応です'
-            : c.type === 'char' ? '文字リテラルは未対応です'
-            : "セル内の '" + c.text + "' は未対応です(マクロ・式の可能性)";
-          return null;
-        }
-      }
+      return parseCells(t, t, null, reasonOut);
     }
     if (t.type === 'lbracket') {
       next();
@@ -181,22 +250,28 @@ export function parse(src) {
       semi = skipStatement();
       prop.opaque = true;
       prop.reason = reasonOut.reason;
-      warn(nameTok.start, semi.end, "プロパティ '" + nameTok.text + "': " + reasonOut.reason + '(原文のまま保持します)');
+      warn(nameTok.start, semi.end, "プロパティ '" + nameTok.text + "': " + reasonOut.reason + '(原文のまま保持します)', 'value');
     }
     prop.valueRange = { start: toks[valueStart].start, end: toks[p - 2].end };
     prop.range.end = semi.end;
     return prop;
   }
 
-  function parseNode(parent, firstTok, labelCount) {
+  function parseNode(parent, firstTok, prefixTokens) {
     const labels = [];
-    for (let i = 0; i < labelCount; i++) { labels.push(next().text); next(); }
+    const modifiers = [];
+    const end = p + prefixTokens;
+    while (p < end) {
+      const x = next();
+      if (x.type === 'directive') modifiers.push(x.text);
+      else { labels.push(x.text); next(); } // ラベルと ':'
+    }
     const nameTok = next();
     const open = next();
     const at = nameTok.type === 'word' ? nameTok.text.indexOf('@') : -1;
     const node = {
       kind: 'node', name: at < 0 ? nameTok.text : nameTok.text.slice(0, at), unit: at < 0 ? null : nameTok.text.slice(at + 1),
-      labels, range: { start: firstTok.start, end: nameTok.end }, nameRange: { start: nameTok.start, end: nameTok.end },
+      labels, modifiers, range: { start: firstTok.start, end: nameTok.end }, nameRange: { start: nameTok.start, end: nameTok.end },
       openBrace: open.start, closeBrace: -1, bodyRange: null, items: [], parent,
     };
     while (peek() && peek().type !== 'rbrace') node.items.push(parseItem(node));
@@ -216,23 +291,41 @@ export function parse(src) {
     if (t.type === 'preproc') {
       next();
       const reason = '前処理構文 ' + t.text.split(/\s+/).slice(0, 2).join(' ') + ' は未対応です(原文のまま保持します)';
-      warn(t.start, t.end, reason);
+      warn(t.start, t.end, reason, 'preproc');
       return { kind: 'opaque', range: { start: t.start, end: t.end }, reason };
     }
-    if (t.type === 'directive') return parseDirective();
+    if (t.type === 'skipped') {
+      next();
+      const reason = '#else / #elif 以降の分岐は解析しません(原文のまま保持します)';
+      warn(t.start, t.end, reason, 'conditional');
+      return { kind: 'opaque', range: { start: t.start, end: t.end }, reason };
+    }
+    if (t.type === 'directive' && t.text !== '/omit-if-no-ref/') return parseDirective();
+    // 前置き: ラベル(`lbl:`)と /omit-if-no-ref/ は、どちらの順でも何個でも並べられる
     let k = 0;
-    while (peek(k) && peek(k).type === 'word' && peek(k + 1) && peek(k + 1).type === 'colon') k += 2;
+    let hasMod = false;
+    let labelCount = 0;
+    for (;;) {
+      const x = peek(k);
+      if (x && x.type === 'directive' && x.text === '/omit-if-no-ref/') { hasMod = true; k += 1; }
+      else if (x && x.type === 'word' && peek(k + 1) && peek(k + 1).type === 'colon') { labelCount++; k += 2; }
+      else break;
+    }
     const nameTok = peek(k);
     const after = peek(k + 1);
     if (!nameTok) throw new Fatal('予期しない入力の終わり', src.length);
+    const isNode = after && after.type === 'lbrace';
     if (!parent) {
-      if (after && after.type === 'lbrace' && (nameTok.type === 'word' || nameTok.type === 'ref')) return parseNode(parent, t, k / 2);
-      if (after && after.type === 'lbrace' && nameTok.type === 'pathref') return opaqueStatement(t, '&{/path} ノードは未対応です(原文のまま保持します)');
+      if (isNode && (nameTok.type === 'word' || nameTok.type === 'ref' || nameTok.type === 'pathref')) return parseNode(parent, t, k);
       return opaqueStatement(t, "解釈できないトップレベル構文 '" + t.text + "'(原文のまま保持します)");
     }
-    if (nameTok.type === 'word' && after && after.type === 'lbrace') return parseNode(parent, t, k / 2);
+    if (nameTok.type === 'word' && isNode) return parseNode(parent, t, k);
+    if (hasMod) throw new Fatal('/omit-if-no-ref/ はノードにだけ付けられます', t.start);
+    if (labelCount === 0 && nameTok.type === 'word' && after && after.type === 'lparen' && after.start === nameTok.end) {
+      return opaqueStatement(t, "マクロ呼び出し '" + nameTok.text + "(…)' は未対応です(原文のまま保持します)", 'macro-call');
+    }
     if (nameTok.type === 'word' && after && (after.type === 'semi' || after.type === 'equal')) {
-      if (k > 0) return opaqueStatement(t, 'プロパティラベルは未対応です(原文のまま保持します)');
+      if (labelCount > 0) return opaqueStatement(t, 'プロパティラベルは未対応です(原文のまま保持します)');
       return parseProperty(parent, t);
     }
     throw new Fatal("予期しないトークン '" + t.text + "'", t.start);

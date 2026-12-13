@@ -1,0 +1,44 @@
+/dts-v1/;
+/ {
+#ifdef FEATURE_A
+	first {
+		a = <1>;
+	};
+#else
+	second {
+#endif
+	third {
+		b = <2>;
+	};
+};
+
+&can {
+	standby-gpios =
+#if (SW_X)
+		<&pinctrl 1 GPIO_ACTIVE_HIGH>,
+#else
+		<0>,
+#endif
+#if (SW_Y)
+		<&pinctrl 2 GPIO_ACTIVE_HIGH>;
+#else
+		<0>;
+#endif
+	status = "okay";
+};
+
+&nested {
+#ifdef OUTER
+	x = <1>;
+#ifdef INNER
+	y = <2>;
+#else
+	y = <3>;
+#endif
+#elif defined(OTHER)
+	z = <4>;
+#else
+	w = <5>;
+#endif
+	after = <6>;
+};

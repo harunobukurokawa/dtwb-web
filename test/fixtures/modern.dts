@@ -1,0 +1,24 @@
+/dts-v1/;
+/ {
+	/omit-if-no-ref/ pin_a: pin@1 {
+		reg = <1>;
+		child {
+			x;
+		};
+	};
+	lbl: /omit-if-no-ref/ pin_b { };
+	/omit-if-no-ref/ /omit-if-no-ref/ twice { };
+	after = <1>;
+
+	n {
+		bytes = /bits/ 8 <0x12 0x34>;
+		wide = /bits/ 64 <0x100000000>;
+		sixteen = /bits/ 16 <1 2>, <3>;
+		expr = <(1 + 2) (3 << 4)>;
+		nested = <((1 + 2) * (3 - 1)) 7>;
+		macros = <GIC_SPI 5 IRQ_TYPE_LEVEL_HIGH>;
+		call = <FOO(1, 2) &lbl 0x10 BAR(BAZ(3))>;
+		mixed = "str", <LED_COLOR_ID_GREEN>, [00];
+		inline = <(1)>;
+	};
+};

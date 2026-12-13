@@ -281,9 +281,24 @@ $('undo').addEventListener('click', undo);
 $('tabTree').addEventListener('click', () => setTab('tree'));
 $('tabDetail').addEventListener('click', () => setTab('detail'));
 $('search').addEventListener('input', (e) => { state.query = e.target.value; setTab('tree'); renderTree(); });
+const CATEGORY_LABELS = {
+  preproc: '前処理構文(#include / #define など)', conditional: '条件分岐(#else 以降は解析しません)', delete: '削除指示(/delete-node/ など)',
+  value: '解釈できない値(原文を保持)', 'macro-call': 'マクロ呼び出しの文', other: 'その他',
+};
 $('warnBtn').addEventListener('click', () => {
+  const groups = new Map();
+  for (const w of state.cst.warnings) {
+    if (!groups.has(w.category)) groups.set(w.category, []);
+    groups.get(w.category).push(w);
+  }
   const ul = $('warnList');
-  ul.replaceChildren(...state.cst.warnings.map((w) => el('li', {}, `行${w.line}: ${w.message}`)));
+  ul.replaceChildren(...[...groups].sort((x, y) => y[1].length - x[1].length).map(([cat, list]) => {
+    const det = el('details', {}, el('summary', {}, `${CATEGORY_LABELS[cat] || cat}: ${list.length} 件`));
+    const inner = el('ul', {}, ...list.slice(0, 500).map((w) => el('li', {}, `行${w.line}: ${w.message}`)));
+    det.append(inner);
+    if (list.length > 500) det.append(el('div', { class: 'dec' }, `先頭 500 件のみ表示しています(全 ${list.length} 件)。`));
+    return el('li', { class: 'wgroup' }, det);
+  }));
   $('warnDlg').showModal();
 });
 $('warnClose').addEventListener('click', () => $('warnDlg').close());

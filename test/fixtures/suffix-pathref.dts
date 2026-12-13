@@ -1,0 +1,16 @@
+/dts-v1/;
+/ {
+	n {
+		a = <1U 0xFFFFFFFFUL 0x10ull 5LL 7l 0x1u>;
+		b = <&{/soc/uart@1000} 3>;
+		c = &{/soc};
+		d = <1 &dma0 0x21U>, <&dma0 2 0x01U>;
+	};
+};
+
+&{/soc/uart@1000} {
+	status = "okay";
+	child {
+		x;
+	};
+};

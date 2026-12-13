@@ -63,12 +63,20 @@ Property = {
 
 Value = { type: 'string'|'cells'|'bytes', range: Range, raw: string,
           decoded?: string,   // string のみ
-          cells?: ({ kind:'num', raw:string } | { kind:'ref', label:string })[] }
+          cells?: ({ kind:'num', raw:string } | { kind:'ref', label:string } | { kind:'macro', raw:string } | { kind:'expr', raw:string })[],
+          bits?: 8|16|32|64 }   // /bits/ N が前置きされた cells
 
 Opaque = { kind: 'opaque', range: Range, reason: string }   // 前処理行、/delete-node/ 等
 ```
 - `Directive` はトップレベルで `Opaque` と同じ形(`kind: 'directive'`、`range`、`text`)。
-- 値の「解釈可否」: 要素が `string` / `<数値・&ref のみ>` / `[16進バイト]` の `,` 区切りならば解釈可能。`(`、`/bits/`、`'`、`&{`、`<` 内の未知トークンを含む場合はプロパティ全体を `opaque: true`(範囲は保持、警告を出す)。
+- 値の「解釈可否」: 要素が `string` / `[/bits/ N] <数値・&ref・マクロ・式>` / `[16進バイト]` の `,` 区切りならば解釈可能。`'`、`&{`、`<` 内のその他の未知トークンを含む場合はプロパティ全体を `opaque: true`(範囲は保持、警告を出す)。
+- セル内の要素: 数値(`num`)、`&label`(`ref`)、識別子(`macro`、`[A-Za-z_][A-Za-z0-9_]*`)、`( … )`(`expr`: 括弧の入れ子を数えて閉じるまで。識別子の直後に `(` が続く呼び出し `FOO(…)` も 1 つの `expr`)。式は評価しない。
+- `/bits/ N`: `<` の直前の `directive` トークン(`/bits/`)+ 数値 `N`。`Value.range` と `raw` は `/bits/` から始める。
+- 数値: `^(0x[0-9a-f]+|[0-9]+)(U|L|UL|LL|ULL)?$`(大文字小文字無視)。接尾辞付きも `num`(原文保持)。
+- **条件分岐の畳み込み(字句解析の直後、構文解析の前)**: トークン列を先頭から走査し、`#else`/`#elif`/`#elifdef`/`#elifndef` の `preproc` トークンに出会ったら、`#if` 系のネストの深さを数えて対応する `#endif` を探し、`#else` から `#endif` の直前までのトークンを 1 つの `skipped` トークン(範囲 = `#else` の先頭〜直前トークンの末尾)に置き換える。対応する `#endif` が無ければ畳み込まない。`#if`/`#endif` 自体は `preproc` トークンのまま残る。`parseItem` は `skipped` を警告つきの `opaque` 項目にする。値・セルの途中に `preproc`/`skipped` が現れたら、そのプロパティは opaque(理由「値の途中に前処理指示があります」)。
+- **`&{/path}` ノード**: 名前トークンが `pathref` のとき、ノード名を `&{/path}`(原文)とする。セル内の `pathref` は `kind:'pathref'`、単独値は `type:'pathref'`。
+- **警告の種類**: `warnings[].category`(`'preproc' | 'conditional' | 'delete' | 'value' | 'macro-call' | 'other'`)。UI は category で集約する。
+- `/omit-if-no-ref/`: ノード開始位置の前置き。ラベルの前にも後にも現れうる(`/omit-if-no-ref/ lbl: node {` )。読み取ったうえでノードの `range.start` を修飾子の位置にし、`node.modifiers` に原文を保持する。
 
 ## 5. パース手順(再帰下降、1 パス)
 1. 先頭から文を読む。トップレベル文:
