@@ -92,3 +92,16 @@ test('不正な構文は引き続き拒否/警告', () => {
   assert.equal(c.warnings.length, 3);
   assert.equal(parse('/ { /omit-if-no-ref/ p; };').ok, false);
 });
+
+test('マクロ呼び出しの文は警告つきで原文保持(致命エラーにしない)', () => {
+  const s = '/ {\n\tn {\n\t\tPIN_SLP(gpa0-0, INPUT, DOWN);\n\t\ta = <1>;\n\t};\n};\n';
+  const c = parse(s);
+  assert.equal(c.ok, true);
+  assert.equal(c.warnings.length, 1);
+  assert.equal(c.warnings[0].line, 3);
+  assert.match(c.warnings[0].message, /マクロ呼び出し/);
+  const n = c.roots[0].items[0];
+  assert.equal(n.items[0].kind, 'opaque');
+  assert.equal(s.slice(n.items[0].range.start, n.items[0].range.end), 'PIN_SLP(gpa0-0, INPUT, DOWN);');
+  assert.equal(n.items[1].name, 'a');
+});

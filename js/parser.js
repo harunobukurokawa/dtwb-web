@@ -279,6 +279,9 @@ export function parse(src) {
     }
     if (nameTok.type === 'word' && isNode) return parseNode(parent, t, k);
     if (hasMod) throw new Fatal('/omit-if-no-ref/ はノードにだけ付けられます', t.start);
+    if (labelCount === 0 && nameTok.type === 'word' && after && after.type === 'lparen' && after.start === nameTok.end) {
+      return opaqueStatement(t, "マクロ呼び出し '" + nameTok.text + "(…)' は未対応です(原文のまま保持します)");
+    }
     if (nameTok.type === 'word' && after && (after.type === 'semi' || after.type === 'equal')) {
       if (labelCount > 0) return opaqueStatement(t, 'プロパティラベルは未対応です(原文のまま保持します)');
       return parseProperty(parent, t);
