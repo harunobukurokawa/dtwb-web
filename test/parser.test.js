@@ -68,19 +68,21 @@ test('非対応構文: 警告に行番号、原文は範囲で保持', () => {
   assert.match(w[2], /前処理構文 #include/);
   assert.match(w[3], /前処理構文 #define/);
   assert.match(w[4], /\/include\//);
-  assert.match(w[7], /\/bits\//);
-  assert.match(w[8], /式/);
+  assert.equal(w[7], undefined); // /bits/ は対応済み
+  assert.equal(w[8], undefined); // 式は対応済み
   assert.match(w[9], /パス|\{\/path\}/);
-  assert.match(w[10], /GPIO_ACTIVE_HIGH/);
+  assert.equal(w[10], undefined); // マクロは対応済み
   assert.match(w[11], /プロパティラベル/);
   assert.match(w[12], /delete-property/);
   assert.match(w[13], /delete-node/);
   assert.match(w[14], /文字リテラル/);
   assert.match(w[20], /&\{\/path\}/);
-  assert.equal(c.warnings.length, 12);
+  assert.equal(c.warnings.length, 9);
   const root = c.roots[0];
-  assert.equal(find(root, 'b').opaque, true);
-  assert.equal(slice(src, find(root, 'b').range), 'b = /bits/ 8 <1 2>;');
+  assert.equal(find(root, 'b').opaque, false);
+  assert.equal(find(root, 'b').values[0].bits, 8);
+  assert.equal(find(root, 'g').opaque, true);
+  assert.equal(slice(src, find(root, 'g').range), "g = 'x';");
   assert.equal(find(root, 'keep').opaque, false); // 後続は正常に解釈される
   assert.equal(find(root, 'n').items[0].name, 'h');
   const opaque = root.items.filter((i) => i.kind === 'opaque');

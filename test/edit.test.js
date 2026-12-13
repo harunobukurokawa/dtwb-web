@@ -51,7 +51,7 @@ test('値の置換: 値なし→あり、あり→値なし', () => {
 
 test('不正な値は拒否(元のソースは変わらない)', () => {
   const src = fx('basic.dts');
-  const bad = ['<1', '"abc', '<1>; foo', '<1> } {', '<(1+2)>', '/bits/ 8 <1>'];
+  const bad = ['<1', '"abc', '<1>; foo', '<1> } {', '<(1+2', '/bits/ 7 <1>', "<'x'>"];
   for (const raw of bad) {
     const { r } = run(src, (c) => setValue(src, find(find(c.roots[0], 'cpu'), 'reg'), raw));
     assert.equal(r.ok, false, raw);
@@ -62,7 +62,7 @@ test('不正な値は拒否(元のソースは変わらない)', () => {
 test('非対応プロパティは編集不可', () => {
   const src = fx('unsupported.dts');
   const c = parse(src);
-  assert.throws(() => setValue(src, find(c.roots[0], 'b'), '<1>'), /編集できません/);
+  assert.throws(() => setValue(src, find(c.roots[0], 'g'), '<1>'), /編集できません/);
 });
 
 test('status 切替: 文字列の内側だけ置換', () => {
