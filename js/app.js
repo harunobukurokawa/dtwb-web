@@ -2,9 +2,12 @@
 import { parse } from './parser.js';
 import { decodeBytes, encodeText } from './io.js';
 import { addNode, addProperty, remove, setValue, statusOf, toggleStatus, tryApply } from './edit.js';
+import { History } from './history.js';
+import { escapeString, plainFromRaw } from './strings.js';
 import { childNodes, computePaths, displayName, props, search } from './query.js';
 
 const $ = (id) => document.getElementById(id);
+const history = new History(10);
 const state = { src: '', cst: null, filename: 'sample.dts', selected: null, expanded: new Set(), paths: null, query: '' };
 
 function el(tag, attrs = {}, ...kids) {
@@ -39,6 +42,7 @@ function load(src, filename) {
   state.src = src;
   state.cst = cst;
   state.filename = filename;
+  history.clear();
   state.query = '';
   $('search').value = '';
   state.selected = null;
@@ -57,22 +61,32 @@ function selectedNode() {
   return state.paths && state.selected ? state.paths.byPath.get(state.selected) || null : null;
 }
 
-/** 編集を適用して再描画。拒否されたらメッセージを出して元のまま。 */
-function commit(op, quiet = false) {
-  const r = tryApply(state.src, state.cst, op);
-  if (!r.ok) { if (!quiet) showMsg(r.message, true); return r.message; }
+/** 新しいソースを状態に反映して再描画する(選択は存在すれば維持、無ければ親へ) */
+function setSource(src, cst) {
   const keep = state.selected;
-  const expanded = state.expanded;
-  state.src = r.src;
-  state.cst = r.cst;
-  state.paths = computePaths(r.cst);
-  state.expanded = expanded;
+  state.src = src;
+  state.cst = cst;
+  state.paths = computePaths(cst);
   let sel = keep;
   while (sel && !state.paths.byPath.has(sel)) sel = sel.includes('/') ? sel.slice(0, sel.lastIndexOf('/')) || '/' : null;
   state.selected = sel;
   showMsg('');
   render();
+}
+
+/** 編集を適用して再描画。拒否されたら理由の文字列を返し、元のまま。成功なら null。 */
+function commit(op, quiet = false) {
+  const r = tryApply(state.src, state.cst, op);
+  if (!r.ok) { if (!quiet) showMsg(r.message, true); return r.message; }
+  history.push(state.src);
+  setSource(r.src, r.cst);
   return null;
+}
+
+function undo() {
+  if (!history.canUndo()) return;
+  const src = history.pop();
+  setSource(src, parse(src));
 }
 
 /** ダイアログ用: 編集を試し、失敗なら理由の文字列、成功なら null を返す */
@@ -84,8 +98,11 @@ function guard(fn) {
   try { return fn(); } catch (e) { showMsg(e.message, true); return null; }
 }
 
-/** 入力ダイアログ。submit(values) がエラー文字列を返したら、開いたままエラーを表示する。 */
-function ask(title, fields, submit) {
+/**
+ * 入力ダイアログ。submit(values, raw) がエラー文字列を返したら、開いたままエラーを表示する。
+ * opts.rawSwitch = { field, raw } を渡すと「原文で入力」スイッチを出す(初期値 raw)。
+ */
+function ask(title, fields, submit, opts = {}) {
   const dlg = $('dlg');
   $('dlgTitle').textContent = title;
   const box = $('dlgFields');
@@ -98,11 +115,33 @@ function ask(title, fields, submit) {
       : el('input', { id: 'f_' + f.key, type: 'text', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off' });
     input.value = f.value || '';
     inputs[f.key] = input;
-    box.append(el('label', { for: 'f_' + f.key }, f.label), input);
-    if (f.hint) box.append(el('div', { class: 'dec' }, f.hint));
+    const label = el('label', { for: 'f_' + f.key }, f.label);
+    box.append(label, input);
+    if (f.hint) box.append(el('div', { class: 'dec', id: 'h_' + f.key }, f.hint));
+  }
+  let raw = false;
+  const sw = opts.rawSwitch;
+  if (sw) {
+    raw = sw.raw;
+    const target = inputs[sw.field];
+    const hint = $('h_' + sw.field);
+    const refresh = () => {
+      if (hint) hint.textContent = raw ? '原文のまま入力します(例: <1 2>、"a", "b"、[00 11])。文字列内の " は \\" と書きます。空にすると値なしになります。' : '入力した文字がそのまま 1 つの文字列値になります(" や \\ は自動でエスケープ)。空にすると空文字列 "" になります。';
+    };
+    const cb = el('input', { type: 'checkbox', id: 'rawSwitch' });
+    cb.checked = raw;
+    cb.addEventListener('change', () => {
+      const v = target.value;
+      if (cb.checked) { if (v !== '') target.value = escapeString(v); } else { const p = plainFromRaw(v); if (p !== null) target.value = p; }
+      raw = cb.checked;
+      refresh();
+    });
+    box.append(el('label', { class: 'sw', for: 'rawSwitch' }, cb, ' 原文で入力'));
+    refresh();
   }
   $('dlgOk').onclick = () => {
     const values = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value]));
+    if (sw && !raw) values[sw.field] = escapeString(values[sw.field]);
     const e = submit(values);
     if (e) { err.textContent = e; err.hidden = false; } else dlg.close();
   };
@@ -189,20 +228,21 @@ function renderDetail() {
     if (it.opaque) card.append(el('div', { class: 'note' }, '⚠ ' + it.reason + '(編集できません)'));
     card.append(el('div', { class: 'actions' },
       it.opaque ? null : el('button', { class: 'btn small', type: 'button', onclick: () => editProp(it) }, '編集'),
-      el('button', { class: 'btn small danger', type: 'button', onclick: () => delItem(it, 'プロパティ ' + it.name) })));
+      el('button', { class: 'btn small danger', type: 'button', onclick: () => delItem(it, 'プロパティ ' + it.name) }, '削除')));
     pane.append(card);
   }
 }
 
 function editProp(p) {
-  ask('値の編集: ' + p.name, [{ key: 'v', label: '値(原文。例: <1 2>、"text"、[00 11])。空で値なし', value: valueText(p), multiline: true, hint: '文字列内の " は \\" と書きます。' }],
-    (r) => attempt(() => setValue(state.src, p, r.v)));
+  const single = p.values.length === 1 && p.values[0].type === 'string';
+  ask('値の編集: ' + p.name, [{ key: 'v', label: single ? '文字列' : '値', value: single ? p.values[0].decoded : valueText(p), multiline: true, hint: '' }],
+    (r) => attempt(() => setValue(state.src, p, r.v)), { rawSwitch: { field: 'v', raw: !single } });
 }
 
 function addProp() {
   const node = selectedNode();
-  ask('プロパティを追加', [{ key: 'n', label: '名前' }, { key: 'v', label: '値(原文。空で値なし)', multiline: true }],
-    (r) => attempt(() => addProperty(state.src, node, r.n, r.v)));
+  ask('プロパティを追加', [{ key: 'n', label: '名前' }, { key: 'v', label: '値', multiline: true, hint: '' }],
+    (r) => attempt(() => addProperty(state.src, node, r.n, r.v)), { rawSwitch: { field: 'v', raw: false } });
 }
 
 function addChild() {
@@ -229,12 +269,15 @@ function updateWarnBtn() {
 
 function render() {
   $('fname').textContent = state.filename;
+  $('undo').disabled = !history.canUndo();
+  $('undo').textContent = history.canUndo() ? `元に戻す(${history.size})` : '元に戻す';
   updateWarnBtn();
   renderTree();
   renderDetail();
 }
 
 // ---- イベント ----
+$('undo').addEventListener('click', undo);
 $('tabTree').addEventListener('click', () => setTab('tree'));
 $('tabDetail').addEventListener('click', () => setTab('detail'));
 $('search').addEventListener('input', (e) => { state.query = e.target.value; setTab('tree'); renderTree(); });

@@ -1,6 +1,7 @@
 :root { --bg:#fff; --fg:#1b1f23; --muted:#6a737d; --line:#d0d7de; --accent:#0969da; --warn:#9a6700; --warnbg:#fff8c5; --err:#cf222e; --card:#f6f8fa; }
 @media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8b949e; --line:#30363d; --accent:#58a6ff; --warn:#e3b341; --warnbg:#3b2f0a; --err:#ff7b72; --card:#161b22; } }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
 .bar { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:8px 10px 0; padding-top:max(8px, env(safe-area-inset-top)); }
 .row { display:flex; gap:8px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
@@ -46,3 +47,5 @@ dialog label { display:block; margin:8px 0 2px; font-size:13px; color:var(--mute
 #warnList li { margin-bottom:6px; word-break:break-word; }
 
 dialog .msg { margin:8px 0 0; }
+label.sw { display:flex; align-items:center; gap:8px; min-height:44px; color:var(--fg); font-size:15px; }
+label.sw input { width:22px; height:22px; }
