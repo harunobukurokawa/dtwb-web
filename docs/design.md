@@ -1,0 +1,110 @@
+# dtwb-web v0.1 設計(CST)
+
+## 1. 原則
+1. **ソース文字列が唯一の真実**。CST は「ソースの各部分の位置(範囲)の索引」であり、内容の複製や再生成はしない。
+2. **編集 = 範囲置換**。`{start, end, text}` をソースに適用して新しいソースを得て、再パースする。置換範囲の外は 1 文字も変えない。
+3. **無編集の出力 = 入力**。出力は常にソース文字列そのもの。加えて、パーサーが「トークン範囲+間(トリビア)範囲」で入力を隙間なく覆っていることをテストで検証し、位置情報の誤りを検出する。
+4. 解釈できない構文は**失敗させず**、範囲だけ記録して「不透明(opaque)」として保持し、警告を出す。
+
+## 2. モジュール構成(すべて ES modules、依存なし)
+| ファイル | 役割 |
+|---|---|
+| `js/lexer.js` | `tokenize(src)` → トークン列。トリビア(空白・コメント)はトークンにせず、トークン間の隙間として残る |
+| `js/parser.js` | `parse(src)` → `{ ok, root, items, warnings, error }`(CST) |
+| `js/edit.js` | 編集操作の純関数。`(src, cst, 引数)` → `{start,end,text}[]` と `applyEdits(src, edits)` |
+| `js/query.js` | ツリー走査、パス算出、検索 |
+| `js/ui.js` / `js/app.js` | DOM 操作(CST・edit を呼ぶだけ。ロジックを持たない) |
+| `test/*.test.js` | `node --test`。DOM 非依存の lexer/parser/edit/query のみ対象 |
+
+## 3. トークン
+`{ type, start, end }`(`end` は排他的。テキストは `src.slice(start,end)` で得る)。
+type: `ident`(英数字と `, . _ + - # ? @` を含む名前語)、`string`、`number`(`0x..`/10 進)、`lbrace` `rbrace` `langle` `rangle` `lbracket` `rbracket` `lparen` `rparen` `semi` `equal` `comma` `colon` `ref`(`&` + ラベル、例 `&uart0`)、`directive`(`/xxx/` 形式)、`preproc`(行頭の `#` から行末。ただし `#address-cells` など名前としての `#` は、行頭で次の語が `include|define|if|ifdef|ifndef|else|elif|endif|undef|pragma|error|warning|line` のときだけ前処理とみなす)、`other`(未知の文字 1 字、不透明扱い用)。
+- コメント: `//`〜行末、`/* */`。トークンにしない。閉じない `/*` は致命エラー(`error`)。
+- 文字列: `"` から対応する `"` まで。`\` の次の 1 文字は常に読み飛ばす(`\"` `\\` で終端を誤らない)。行末まで閉じなければ致命エラー。
+- 行番号は `lineOf(offset)`(改行オフセット表の二分探索)で必要時に算出。`\r\n` と `\n` を同様に扱い、`\r` 単独は改行扱いにしない。
+
+## 4. CST の型(JSDoc で定義)
+```
+Range    = { start: number, end: number }          // end 排他
+Warning  = { line: number, col: number, message: string, start: number, end: number }
+
+File = {
+  ok: boolean,                // false なら致命エラー(root 無し)
+  error?: { message, line, col, offset },
+  warnings: Warning[],
+  directives: Directive[],    // /dts-v1/; /memreserve/ ...(トップレベルの非ノード文)
+  roots: Node[],              // トップレベルのノード(`/ {}` と `&label {}`)
+}
+
+Node = {
+  kind: 'node',
+  name: string,               // '/', 'uart', '&label'(参照ノード)
+  unit?: string,              // '@' 以降
+  labels: string[],
+  range: Range,               // ラベル/名前の先頭 〜 終端の ';' の直後
+  nameRange: Range,           // 名前(+unit)部分
+  openBrace: number,          // '{' の位置
+  closeBrace: number,         // '}' の位置
+  bodyRange: Range,           // '{' の直後 〜 '}' の位置
+  items: (Node | Property | Opaque)[],  // 本体の項目(ソース順)
+  parent: Node | null,
+}
+
+Property = {
+  kind: 'prop',
+  name: string,
+  range: Range,               // 名前の先頭 〜 ';' の直後
+  nameRange: Range,
+  valueRange: Range | null,   // '=' の後の最初のトークン先頭 〜 ';' の直前の最後のトークン末尾(トリビアは含まない)。値なしは null
+  values: Value[],            // 解釈できた要素。解釈不能なら opaque: true で空
+  opaque: boolean,
+  parent: Node,
+}
+
+Value = { type: 'string'|'cells'|'bytes', range: Range, raw: string,
+          decoded?: string,   // string のみ
+          cells?: ({ kind:'num', raw:string } | { kind:'ref', label:string })[] }
+
+Opaque = { kind: 'opaque', range: Range, reason: string }   // 前処理行、/delete-node/ 等
+```
+- `Directive` はトップレベルで `Opaque` と同じ形(`kind: 'directive'`、`range`、`text`)。
+- 値の「解釈可否」: 要素が `string` / `<数値・&ref のみ>` / `[16進バイト]` の `,` 区切りならば解釈可能。`(`、`/bits/`、`'`、`&{`、`<` 内の未知トークンを含む場合はプロパティ全体を `opaque: true`(範囲は保持、警告を出す)。
+
+## 5. パース手順(再帰下降、1 パス)
+1. 先頭から文を読む。トップレベル文:
+   - `directive` `/dts-v1/` `;` / `/memreserve/ n n ;` → Directive。
+   - 他の `directive`(`/include/`、`/delete-node/` 等)、`preproc` → Opaque+警告。`/include/` は文字列まで、`/delete-*/`・`/plugin/` は `;` まで、`preproc` はトークンのみで 1 文。
+   - ノード開始(`[labels] name{@unit} {` または `/ {` または `ref {`)→ `parseNode`。
+   - それ以外 → 次の `;` までを Opaque+警告(`;` 無しなら致命エラー)。
+2. `parseNode`: `labels`(`ident :` の連続)、名前、`{`、本体、`}`、`;`(無ければ致命エラー)。
+3. 本体の項目: `preproc`・`directive` は Opaque、`[labels] name {` は子ノード、`name ;` / `name = ... ;` は Property、`name :` の後がプロパティならプロパティラベル非対応として Opaque 扱い(`;` まで)+警告。`}` で終了。
+4. 値: `=` 後、`,` 区切りで `string` / `<...>` / `[...]` を読む。解釈不能な要素に出会ったら、そのプロパティの `;` まで(括弧の入れ子を数えて)読み飛ばし `opaque`。
+5. 警告の位置: 該当トークン先頭の行・列。致命エラーは 1 件で停止(`ok:false`)。
+
+## 6. 編集操作(`edit.js`)
+すべて純関数で `Edit[] = {start,end,text}` を返す(単一の連続範囲)。UI は `applyEdits` 後に再パースし、失敗(`ok:false`)または**新たな致命エラー**なら編集を破棄してメッセージを出す(元のソースは不変)。
+- **setValue(prop, rawText)**: `prop.valueRange` を `rawText.trim()` に置換。`valueRange === null`(値なし)なら `name` 直後に ` = <raw>` を挿入。空文字なら値を消して `name;` 形式にする(`=` から値末尾まで削除)。
+- **toggleStatus(node)**: 直下の `status` プロパティが単一 `string` なら、その文字列トークン内(引用符の内側)だけを置換(`okay`⇄`disabled`。それ以外の値は `okay` に)。無ければ `addProperty(node, 'status', '"disabled"')`。
+- **addProperty(node, name, raw)**: 挿入位置は `node.closeBrace` を含む行の行頭。ただし `}` が他の項目と同一行なら `}` の直前。インデントは「同ノードの最後の項目の行頭空白」、無ければ「`}` 行のインデント+ 1 段(兄弟の最初の項目のインデントか、無ければタブ)」。改行コードはファイル中で最初に現れるもの(無ければ `\n`)。
+- **addNode(parent, name, unit?, label?)**: addProperty と同じ位置規則で `label: name@unit {\n<indent>};\n` を挿入。
+- **remove(item)**: 項目の `range` を削除。項目が自分の行にだけある(前後が空白と改行のみ)場合は、行頭〜行末の改行までを削除(インデントと改行も)。同一行に他のトークン/コメントがある場合は項目の範囲だけを削除し、周囲は変更しない。ルートノード(`/`)は不可。
+- **名前検証**: プロパティ名 `[A-Za-z0-9,._+*#?@-]+`、ノード名 `[A-Za-z0-9,._+-]+`(unit は `[A-Za-z0-9,._-]+`)、ラベル `[A-Za-z_][A-Za-z0-9_]*`。値の raw は再パースで検証。
+- 文字列を新規入力する場合、UI は引用符つきの原文をそのまま受け取る(`"a \"x\""` のように利用者がエスケープ済みで入力)。デコード結果(`decoded`)は表示用のみ。
+
+## 7. デコード(表示専用)
+`\n \t \r \0 \\ \" \xHH \ooo` を解釈。未知のエスケープは 1 文字そのまま。デコード結果は編集に一切使わない。
+
+## 8. UI 状態と更新
+- 状態: `src`(現在のテキスト)、`cst`(`parse(src)`)、`selectedPath`(ノードのパス `/soc/uart@1000`)、`filename`。
+- 編集後に `src` を更新して再パース。`selectedPath` が残っていれば維持、無ければ親へフォールバック。
+- パスは `name@unit` を `/` で連結(`&label` 参照ノードは `&label`)。同一パスが複数ある場合(マージ前の重複定義)は出現順の添字 `#n` を付与。
+- ツリーは遅延描画(展開されたノードの子だけ DOM を作る)。検索は CST 全走査(数千ノードで問題なし)。
+- 読み込みは `ArrayBuffer` → `TextDecoder('utf-8', {fatal:true, ignoreBOM:true})`(BOM を文字として保持し、往復で消えない)。ダウンロードは `new Blob([src])`(UTF-8、BOM 文字はバイトとして復元)。
+
+## 9. テスト設計
+- **被覆検査**: 全トークンとトークン間の隙間を連結 = 入力(lexer の位置が欠落・重複していない)。
+- **往復**: `testdata/*.dts`(自作、小さい)で `output(parse(src)) === src`(無編集)。
+- **範囲検査**: 各 Node/Property の `range` 内容が期待どおり(`src.slice` で比較)。
+- **編集**: 編集前後で、置換範囲の外側の前後文字列が一致。コメント・`0x01` と `1` の表記・CRLF・BOM・`"a \"x\""` の保持。
+- **非対応**: 各種で警告の行番号が正しく、原文が一致。致命エラーの行・列。
+- UI は手動(スマホ)+ 可能なら Playwright(390×844)のスクショ。UI にロジックを置かないことで、テスト対象を DOM 非依存に保つ。

@@ -1,0 +1,44 @@
+/dts-v1/;
+
+/* dtwb-web サンプル(自作の小さな DTS) */
+/ {
+	model = "Sample Board";
+	compatible = "example,sample-board", "example,sample-soc";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	chosen {
+		bootargs = "console=ttyS0,115200 root=/dev/mmcblk0p2";
+	};
+
+	// 1 つ目のシリアル
+	uart0: serial@10000 {
+		compatible = "example,uart";
+		reg = <0x10000 0x100>;
+		interrupts = <5 0x4>;
+		status = "okay";
+	};
+
+	uart1: serial@11000 {
+		compatible = "example,uart";
+		reg = <0x11000 0x100>;
+		status = "disabled";
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		led0 {
+			label = "say \"hi\"";
+			gpios = <&gpio0 3 0>;
+			default-state;
+		};
+	};
+
+	gpio0: gpio@20000 {
+		compatible = "example,gpio";
+		reg = <0x20000 0x40>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		mac = [00 11 22 33 44 55];
+	};
+};
